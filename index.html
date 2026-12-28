@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Prueba Google</title>
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<script>
+  // Igual que la app: en iPhone y iPad no se ofrece manifiesto (ahí el ícono
+  // conserva el link). Con otra configuración, el resultado no valdría para ella.
+  const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (!esIOS) document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="manifest.webmanifest">');
+</script>
+<!--
+  Prueba descartable para finanzas-v6 (#n5d86d16, opción B).
+  Pregunta: desde el ícono de la pantalla de inicio de un iPhone, ¿se puede
+  entrar con Google, escribir en una planilla propia y renovar el permiso
+  cada hora sin pedir la contraseña?
+
+  Vive en el mismo origen que la app (martinlleral.github.io), a propósito: es
+  el origen que se va a autorizar de verdad. Por eso SOLO usa claves de
+  localStorage con prefijo PRUEBA_ y nunca llama a localStorage.clear(): en
+  Safari comparte almacenamiento con la app real.
+
+  Los pasos A a K son los de la spec de finanzas-v6 (docs/spec-entrar-con-google.md, 2.2).
+  Guarda: en una planilla que la página no creó, solo escribe si el nombre
+  empieza con «Prueba».
+-->
+<style>
+  :root {
+    --bg: #f4f1ec; --fg: #222; --muted: #6b6b6b; --card: #fff; --line: #ddd;
+    --ok: #1d7a3a; --bad: #b3261e; --accent: #2f5d8a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161616; --fg: #eee; --muted: #a0a0a0; --card: #222; --line: #383838;
+            --ok: #5cc27e; --bad: #ff7b72; --accent: #7fb0e0; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.4 -apple-system, system-ui, sans-serif;
+    padding: calc(12px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 12px 0; }
+  .estado div { margin: 2px 0; }
+  button {
+    display: block; width: 100%; margin: 8px 0; padding: 12px; font-size: 16px;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); text-align: left;
+  }
+  button b { color: var(--accent); }
+  button.principal { background: var(--accent); color: #fff; border: 0; }
+  button.principal b { color: #fff; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  p { margin: 4px 0 8px; font-size: 14px; }
+  input, textarea { width: 100%; padding: 10px; font: inherit; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  .marca { float: right; }
+  .aviso { border-left: 4px solid var(--accent); }
+  #bCerrarSelector { position: fixed; left: 16px; right: 16px; bottom: calc(12px + env(safe-area-inset-bottom)); width: auto; z-index: 99999; text-align: center; }
+  [hidden] { display: none !important; }
+  #log { font: 12px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 45vh; overflow: auto; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<h1>Prueba: entrar con Google</h1>
+<div class="muted">Es una prueba para la app de finanzas. No toca tus datos de la app.</div>
+
+<div class="card estado" id="estado"></div>
+
+<div class="card aviso">
+  <h2>La primera vez, sacá una captura <span class="marca" data-paso="J"></span></h2>
+  <p>Google te va a mostrar una pantalla que pide permiso. Antes de aceptar, sacale una captura, también si aparece un aviso de que la app no está verificada. <b>(J)</b></p>
+</div>
+
+<div class="card">
+  <h2>1 · Entrar</h2>
+  <p>Probá las tres, en este orden. Después de cada una, fijate arriba si volviste al mismo lugar.</p>
+  <button id="bRedir"><b>A.</b> Entrar con página completa <span class="marca" data-paso="A"></span></button>
+  <button id="bVentana"><b>B.</b> Entrar con ventana propia <span class="marca" data-paso="B"></span></button>
+  <button id="bGis"><b>C.</b> Entrar con la librería de Google <span class="marca" data-paso="C"></span></button>
+</div>
+
+<div class="card">
+  <h2>2 · Una planilla nueva</h2>
+  <p>Crea en tu Drive «Prueba Finanzas (se puede borrar)», escribe una fila y la lee.</p>
+  <button id="bPlanilla"><b>D.</b> Crear, escribir y leer <span class="marca" data-paso="D"></span></button>
+</div>
+
+<div class="card">
+  <h2>3 · Una planilla que ya existía</h2>
+  <p>Pegá el link de la planilla de prueba. Tiene que llamarse «Prueba…»: si no, la página no escribe nada en ella.</p>
+  <input id="iLink" type="url" inputmode="url" autocomplete="off" placeholder="https://docs.google.com/spreadsheets/d/…" aria-label="Link de la planilla de prueba">
+  <button id="bSinElegir"><b>I.</b> Abrirla sin elegirla <span class="marca" data-paso="I"></span></button>
+  <p>Hacé I primero: si nunca la elegiste, tiene que decir que no puede. Después elegila con G. En otro dispositivo, I dice si el permiso viajó.</p>
+  <button id="bSelector"><b>G.</b> Elegirla con el selector de Google <span class="marca" data-paso="G"></span></button>
+</div>
+
+<div class="card">
+  <h2>4 · Otra cuenta, la misma planilla</h2>
+  <p>La planilla tiene que estar compartida con la otra cuenta. Cambiá de cuenta y repetí I y G.</p>
+  <button id="bCuenta"><b>H.</b> Cambiar de cuenta <span class="marca" data-paso="H"></span></button>
+</div>
+
+<div class="card">
+  <h2>5 · Pasada una hora, y mañana otra vez</h2>
+  <p>Solo cuenta si arriba dice que el permiso venció. Fijate si Google pide algo: un toque, elegir la cuenta o la contraseña.</p>
+  <button id="bRenovarRedir"><b>E.</b> Renovar con página completa <span class="marca" data-paso="E"></span></button>
+  <button id="bRenovarGis"><b>F.</b> Renovar con la librería de Google <span class="marca" data-paso="F"></span></button>
+</div>
+
+<div class="card">
+  <h2>6 · Al final de todo</h2>
+  <p>Le saca el permiso a esta prueba. Después tocá E y F: las dos tienen que fallar.</p>
+  <button id="bRevocar"><b>X.</b> Quitarle el acceso a la prueba <span class="marca" data-paso="X"></span></button>
+</div>
+
+<div class="card">
+  <h2>Contame qué viste</h2>
+  <textarea id="tNota" rows="2" placeholder="Por ejemplo: me pidió la contraseña" aria-label="Nota"></textarea>
+  <button id="bNota">Anotar</button>
+  <button id="bCopiar" class="principal">Copiar el resultado</button>
+  <div id="log"></div>
+  <button id="bBorrar">Borrar el registro de la prueba</button>
+</div>
+
+<button id="bCerrarSelector" class="principal" hidden>Cerrar el selector</button>
+
+<script src="https://apis.google.com/js/api.js" async defer></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+(() => {
+  // ── Configuración ──────────────────────────────────────────────
+  // El ID de cliente de OAuth NO es secreto: en una app web viaja siempre
+  // al navegador.
+  const CLIENT_ID = '112154248760-pjvm6sgbtpav153f53uim5u7jvdjn3rs.apps.googleusercontent.com';
+  // Tampoco es secreta: sirve solo para el selector y solo desde este sitio.
+  const API_KEY = 'AIzaSyBBv7kq4_CD--YB_nfZEw340QXB6VrYgdg';
+  const APP_ID = '112154248760';   // número del proyecto, el mismo del ID de cliente
+  const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
+  const K = (k) => 'PRUEBA_' + k;   // todas las claves con prefijo, nunca clear()
+
+  // ── Almacenamiento con red de seguridad ────────────────────────
+  const ls = {
+    get(k, d) { try { const v = localStorage.getItem(K(k)); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(K(k), JSON.stringify(v)); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(K(k)); } catch (e) {} },
+  };
+
+  const enIcono = window.navigator.standalone === true
+    || matchMedia('(display-mode: standalone)').matches
+    || matchMedia('(display-mode: fullscreen)').matches;
+  const ctx = enIcono ? 'ÍCONO' : 'NAVEGADOR';
+
+  // ── Registro persistente (sobrevive a cerrar y reabrir) ────────
+  function log(msg, tipo) {
+    const l = ls.get('LOG', []);
+    const t = new Date().toLocaleString('es-AR', { hour12: false });
+    l.push({ t, ctx, msg, tipo: tipo || '' });
+    while (l.length > 300) l.shift();
+    ls.set('LOG', l);
+    pintarLog();
+  }
+  function pintarLog() {
+    const l = ls.get('LOG', []);
+    document.getElementById('log').innerHTML = l.slice().reverse().map(e =>
+      `<div class="${e.tipo}">${e.t} [${e.ctx}] ${escapar(e.msg)}</div>`).join('');
+  }
+  const escapar = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+  // ── Token ──────────────────────────────────────────────────────
+  const letra = (via) => via.slice(0, 1);
+  const esRenovar = (via) => /^[EF] /.test(via);
+  function guardarToken(token, expiraEnSeg, via) {
+    const antes = ls.get('TOKEN', null);
+    if (esRenovar(via)) {
+      if (ls.get('REVOCADO', false)) {
+        log(`❌ ${via}: se renovó DESPUÉS de quitarle el acceso. Tenía que fallar.`, 'bad'); marcar(letra(via), '❌');
+      } else if (antes && antes.vence > Date.now()) {
+        log(`⚠️ ${via}: renovó, pero el permiso anterior todavía no había vencido. Repetilo pasada la hora.`); marcar(letra(via), '⏳');
+      } else marcar(letra(via), '✅');
+    } else if (letra(via) !== 'H') marcar(letra(via), '✅');   // H la decide quienSoy()
+    ls.del('REVOCADO');
+    const vence = Date.now() + (Number(expiraEnSeg) || 3600) * 1000;
+    ls.set('TOKEN', { token, vence, via });
+    log(`✅ PERMISO OBTENIDO por ${via}. Vence a las ${hora(vence)}.`, 'ok');
+    pintarEstado();
+    quienSoy();
+  }
+  function fallo(via, error) {
+    if (esRenovar(via) && ls.get('REVOCADO', false)) { log(`✅ ${via}: falló («${error}»), como tenía que pasar sin acceso.`, 'ok'); marcar(letra(via), '✅'); return; }
+    log(`❌ ${via}: ${error}`, 'bad'); marcar(letra(via), '❌');
+  }
+
+  // ── K: el nombre de la cuenta ──────────────────────────────────
+  // El mail se guarda solo en este dispositivo, para que E y F renueven la misma
+  // cuenta sin preguntar cuál. Nunca va al registro que se copia.
+  async function quienSoy() {
+    try {
+      const u = (await api('https://www.googleapis.com/drive/v3/about?fields=user(displayName,permissionId,emailAddress)')).user;
+      const antes = ls.get('CUENTA', null);
+      if (antes && antes.id !== u.permissionId) {
+        ls.del('SHEET');   // la planilla nueva era de la otra cuenta
+        log(`👥 Cambió la cuenta: antes «${antes.nombre}», ahora «${u.displayName}»`);
+        marcar('H', '✅');
+      } else if (ls.get('CAMBIO', false)) { log('⚠️ H: es la misma cuenta de antes', 'bad'); marcar('H', '❌'); }
+      ls.set('CUENTA', { id: u.permissionId, nombre: u.displayName, mail: u.emailAddress });
+      log(`✅ K: el nombre de la cuenta es «${u.displayName}»`, 'ok');
+    } catch (e) { log('❌ K: no pude leer el nombre de la cuenta: ' + e.message, 'bad'); }
+    ls.del('CAMBIO');
+    pintarEstado();
+  }
+  const pista = () => (ls.get('CUENTA', null) || {}).mail || '';
+
+  function tokenVigente() {
+    const t = ls.get('TOKEN', null);
+    return t && t.vence > Date.now() + 30000 ? t : null;
+  }
+  const hora = (ms) => new Date(ms).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+  function pintarEstado() {
+    const t = ls.get('TOKEN', null);
+    const ap = ls.get('APERTURAS', { n: 0, primera: null });
+    const permiso = !t ? '<span class="bad">no hay</span>'
+      : t.vence > Date.now() ? `<span class="ok">vigente hasta las ${hora(t.vence)}</span> (vía ${t.via})`
+      : `<span class="bad">venció a las ${hora(t.vence)}</span>`;
+    document.getElementById('estado').innerHTML = `
+      <div><b>Dónde estoy:</b> ${enIcono ? '📱 adentro del ícono' : '🧭 en el navegador (no en el ícono)'}</div>
+      <div><b>Permiso de Google:</b> ${permiso}</div>
+      <div><b>Cuenta:</b> ${escapar((ls.get('CUENTA', null) || {}).nombre || '—')}</div>
+      <div><b>Veces que abriste la prueba acá:</b> ${ap.n}</div>
+      <div><b>Planilla nueva (D):</b> ${ls.get('SHEET', null) ? 'creada' : 'todavía no'}</div>
+`;
+    const res = ls.get('RES', {});
+    document.querySelectorAll('[data-paso]').forEach(e => { e.textContent = res[e.dataset.paso] || ''; });
+  }
+  // El último resultado de cada paso, al lado de su botón.
+  function marcar(paso, m) { const r = ls.get('RES', {}); r[paso] = m; ls.set('RES', r); pintarEstado(); }
+
+  // ── A y E: redirección de página completa (flujo implícito) ─────
+  function urlAuth(state, prompt) {
+    const p = new URLSearchParams({
+      client_id: CLIENT_ID, redirect_uri: REDIRECT, response_type: 'token',
+      scope: SCOPE, include_granted_scopes: 'true', state,
+    });
+    if (prompt) p.set('prompt', prompt);
+    if (prompt === 'none' && pista()) p.set('login_hint', pista());
+    return 'https://accounts.google.com/o/oauth2/v2/auth?' + p;
+  }
+  function irConRedireccion(prompt, etiqueta) {
+    const state = 'redir-' + Math.random().toString(36).slice(2);
+    ls.set('STATE', { state, salio: Date.now(), desde: ctx, etiqueta });
+    log(`→ ${etiqueta}: salgo a Google desde ${ctx}…`);
+    location.href = urlAuth(state, prompt);
+  }
+
+  // ── B: ventana propia, abierta en el mismo toque ───────────────
+  function irConVentana() {
+    const state = 'popup-' + Math.random().toString(36).slice(2);
+    ls.set('STATE', { state, salio: Date.now(), desde: ctx, etiqueta: 'B (ventana propia)' });
+    // Hay que abrirla en el mismo toque, antes de cualquier await: si no, iOS la bloquea.
+    const w = window.open('about:blank', '_blank');
+    if (!w) { log('❌ B: el navegador no dejó abrir la ventana', 'bad'); return; }
+    log('→ B (ventana propia): abrí la ventana, la mando a Google…');
+    w.location.href = urlAuth(state);
+    setTimeout(() => { if (!tokenVigente()) log('⏳ B: pasaron 90 s y la ventana no devolvió el permiso'); }, 90000);
+  }
+  window.addEventListener('message', (ev) => {
+    if (ev.origin !== location.origin || !ev.data || ev.data.tipo !== 'prueba-token') return;
+    guardarToken(ev.data.token, ev.data.expira, 'B (ventana propia)');
+  });
+
+  // ── Al cargar: ¿volvemos de Google? ────────────────────────────
+  function procesarVuelta() {
+    if (!location.hash.includes('access_token') && !location.hash.includes('error')) return;
+    const h = new URLSearchParams(location.hash.slice(1));
+    history.replaceState(null, '', REDIRECT);   // saca el token de la barra
+    const esperado = ls.get('STATE', null);
+    const state = h.get('state') || '';
+    const minutos = esperado ? Math.round((Date.now() - esperado.salio) / 1000) + ' s' : '?';
+    if (h.get('error')) {
+      fallo(esperado ? esperado.etiqueta : '? (sin origen)', `Google devolvió «${h.get('error')}» en ${ctx} (salió desde ${esperado ? esperado.desde : '?'}, ${minutos})`);
+      return;
+    }
+    if (!esperado || esperado.state !== state) {
+      log(`⚠️ Volvió un permiso con un state que este contenedor no reconoce. Probable: salí desde el ÍCONO y volví en ${ctx}. No lo uso.`, 'bad');
+      return;
+    }
+    if (state.startsWith('popup-')) {
+      if (window.opener) {
+        try {
+          window.opener.postMessage({ tipo: 'prueba-token', token: h.get('access_token'), expira: h.get('expires_in') }, location.origin);
+          log('↩︎ B: la ventana devolvió el permiso al ícono y se cierra');
+          setTimeout(() => window.close(), 300);
+          return;
+        } catch (e) { log('❌ B: no pude hablar con la ventana de origen: ' + e.message, 'bad'); }
+      } else {
+        log('⚠️ B: volví de Google en una ventana SIN conexión con el ícono (iOS cortó el vínculo)', 'bad');
+      }
+    }
+    log(`↩︎ ${esperado.etiqueta}: volví de Google en ${ctx} (había salido desde ${esperado.desde}), tardó ${minutos}`);
+    guardarToken(h.get('access_token'), h.get('expires_in'), esperado.etiqueta);
+  }
+
+  // ── C y F: librería de Google (ventana emergente) ───────────────
+  function conGis(prompt, etiqueta) {
+    if (!window.google || !google.accounts || !google.accounts.oauth2) {
+      log('❌ ' + etiqueta + ': la librería de Google no cargó (¿sin señal?)', 'bad'); return;
+    }
+    let respondio = false;
+    const cliente = google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: SCOPE,
+      callback: (r) => {
+        respondio = true;
+        if (r.error) { fallo(etiqueta, `${r.error} ${r.error_description || ''}`); return; }
+        guardarToken(r.access_token, r.expires_in, etiqueta);
+      },
+      error_callback: (e) => { respondio = true; fallo(etiqueta, `${e.type || 'error'} ${e.message || ''}`); },
+    });
+    log('→ ' + etiqueta + ': pido el permiso…');
+    cliente.requestAccessToken(prompt === 'none' && pista() ? { prompt, login_hint: pista() } : { prompt });
+    setTimeout(() => { if (!respondio) log(`⏳ ${etiqueta}: 90 s sin respuesta (la ventana quedó colgada o nunca se abrió)`, 'bad'); }, 90000);
+  }
+
+  // ── D: la planilla ─────────────────────────────────────────────
+  async function api(url, opts) {
+    const t = tokenVigente();
+    if (!t) throw new Error('no hay permiso vigente: primero A, B o C');
+    const res = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + t.token, 'Content-Type': 'application/json' } });
+    const cuerpo = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}: ${(cuerpo.error && cuerpo.error.message) || 'sin detalle'}`), { http: res.status });
+    return cuerpo;
+  }
+  async function probarPlanilla() {
+    try {
+      let id = ls.get('SHEET', null);
+      if (!id) {
+        const r = await api('https://sheets.googleapis.com/v4/spreadsheets', {
+          method: 'POST', body: JSON.stringify({ properties: { title: 'Prueba Finanzas (se puede borrar)' } }),
+        });
+        id = r.spreadsheetId; ls.set('SHEET', id);
+        log('✅ Planilla «Prueba Finanzas (se puede borrar)» creada en tu Drive', 'ok');
+      }
+      marcar('D', await escribirYLeer(id, 'D') ? '✅' : '❌');
+    } catch (e) {
+      log('❌ D: ' + e.message, 'bad'); marcar('D', '❌');
+    }
+    pintarEstado();
+  }
+
+  async function escribirYLeer(id, paso) {
+    const base = `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/`;
+    const uid = 'prueba-' + Date.now().toString(36);
+    const fila = [new Date().toLocaleDateString('es-AR'), 'Egreso', 'Prueba', '', 1, 'prueba desde ' + ctx, '', uid];
+    await api(base + 'A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', { method: 'POST', body: JSON.stringify({ values: [fila] }) });
+    const filas = (await api(base + 'A:H')).values || [];
+    const esta = filas.some(f => f[7] === uid);
+    log(`${esta ? '✅' : '❌'} ${paso}: escribí una fila y la leí de vuelta: ${esta ? 'está' : 'NO está'} (la planilla tiene ${filas.length} filas)`, esta ? 'ok' : 'bad');
+    return esta;
+  }
+
+  // ── G e I: una planilla que esta página no creó ────────────────
+  const idDelLink = () => (document.getElementById('iLink').value.match(/\/d\/([\w-]{20,})/) || [])[1];
+  const clave = (id) => (ls.get('CUENTA', null) || {}).id + '|' + id;
+  // La guarda: primero solo el nombre. Si no empieza con «Prueba», ni se lee ni se escribe.
+  async function probarAjena(id, paso) {
+    const { properties } = await api(`https://sheets.googleapis.com/v4/spreadsheets/${id}?fields=properties.title`);
+    if (!/^prueba/i.test(properties.title)) {
+      log(`✋ ${paso}: esa planilla no se llama «Prueba…». No la leí ni la escribí.`, 'bad');
+      return null;
+    }
+    return escribirYLeer(id, paso);
+  }
+  async function sinElegir() {
+    const id = idDelLink();
+    if (!id) { log('✋ I: pegá primero el link de la planilla de prueba', 'bad'); return; }
+    const elegida = ls.get('ELEGIDAS', []).includes(clave(id));
+    const donde = elegida ? 'ya elegida con esta cuenta en este dispositivo' : 'NUNCA elegida con esta cuenta en este dispositivo';
+    try {
+      const ok = await probarAjena(id, 'I');
+      if (ok === null) return;
+      log(`🔎 I: SÍ pude abrirla (${donde})`); marcar('I', 'sí puede');
+    } catch (e) {
+      // Un 403 porque la API está apagada no dice nada del permiso sobre el archivo.
+      if ((e.http === 403 || e.http === 404) && !/has not been used|disabled/i.test(e.message)) { log(`🔎 I: NO pude abrirla (${donde}). ${e.message}`); marcar('I', 'no puede'); }
+      else { log('❌ I: ' + e.message, 'bad'); marcar('I', '❌'); }
+    }
+  }
+  let selector = null;
+  function cerrarSelector() {
+    if (selector) { selector.setVisible(false); selector.dispose(); selector = null; }
+    document.getElementById('bCerrarSelector').hidden = true;
+  }
+  function elegir() {
+    const t = tokenVigente();
+    if (!t) { log('✋ G: no hay permiso vigente. Primero A, B o C', 'bad'); return; }
+    if (!window.gapi) { log('❌ G: el selector de Google no cargó (¿sin señal?)', 'bad'); marcar('G', '❌'); return; }
+    gapi.load('picker', () => {
+      cerrarSelector();
+      const P = google.picker;
+      const vista = new P.DocsView(P.ViewId.SPREADSHEETS).setMode(P.DocsViewMode.LIST);
+      log('→ G: abro el selector…');
+      selector = new P.PickerBuilder().addView(vista).setAppId(APP_ID).setDeveloperKey(API_KEY)
+        .setOAuthToken(t.token).setLocale('es-419').setCallback(alElegir).build();
+      selector.setVisible(true);
+      document.getElementById('bCerrarSelector').hidden = false;
+    });
+  }
+  async function alElegir(d) {
+    if (d.action === 'loaded') { log('G: el selector cargó'); return; }
+    if (d.action === 'error') { log('❌ G: el selector dio error', 'bad'); marcar('G', '❌'); cerrarSelector(); return; }
+    if (d.action === 'cancel') { log('⚠️ G: se cerró sin elegir. Si no viste la planilla o te pidió entrar otra vez, anotalo abajo.'); marcar('G', '⚠️'); cerrarSelector(); return; }
+    if (d.action !== 'picked') return;
+    cerrarSelector();
+    const id = d.docs[0].id;
+    log('G: elegiste una planilla' + (id === ls.get('SHEET', null) ? ' creada por esta misma prueba: no sirve para G, elegí la otra' : ''));
+    if (id === ls.get('SHEET', null)) { marcar('G', '⚠️'); return; }
+    try {
+      const ok = await probarAjena(id, 'G');
+      if (ok === null) { marcar('G', '✋'); return; }
+      const e = ls.get('ELEGIDAS', []); if (!e.includes(clave(id))) { e.push(clave(id)); ls.set('ELEGIDAS', e); }
+      marcar('G', ok ? '✅' : '❌');
+    } catch (err) { log('❌ G: la elegiste, pero no pude usarla: ' + err.message, 'bad'); marcar('G', '❌'); }
+  }
+
+  // ── X: el control. Sin acceso, E y F tienen que fallar ─────────
+  async function revocar() {
+    const t = tokenVigente();
+    if (!t) { log('✋ X: hace falta un permiso vigente para quitarlo. Primero A, B o C', 'bad'); return; }
+    try {
+      const r = await fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: t.token }) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      ls.del('TOKEN'); ls.del('ELEGIDAS'); ls.set('REVOCADO', true);
+      log('✅ X: Google le quitó el acceso a la prueba. Ahora E y F tienen que fallar.', 'ok'); marcar('X', '✅');
+    } catch (e) { log('❌ X: ' + e.message, 'bad'); marcar('X', '❌'); }
+  }
+
+  // ── Copiar (sin el token) ──────────────────────────────────────
+  async function copiar() {
+    const ap = ls.get('APERTURAS', {});
+    const l = ls.get('LOG', []);
+    const texto = [
+      'PRUEBA DE GOOGLE: resultado',
+      'contexto ahora: ' + ctx,
+      'navegador: ' + navigator.userAgent,
+      'aperturas en este contenedor: ' + (ap.n || 0) + ' · primera: ' + (ap.primera || '?'),
+      'pasos: ' + Object.entries(ls.get('RES', {})).map(([k, v]) => k + ' ' + v).join(' · '),
+      '',
+      ...l.map(e => `${e.t} [${e.ctx}] ${e.msg}`),
+    ].join('\n');
+    try { await navigator.clipboard.writeText(texto); log('📋 Resultado copiado (sin el token)', 'ok'); }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = texto; document.body.appendChild(ta);
+      ta.select(); document.execCommand('copy'); ta.remove(); log('📋 Resultado copiado (modo viejo)', 'ok');
+    }
+  }
+
+  // ── Arranque ───────────────────────────────────────────────────
+  const ap = ls.get('APERTURAS', { n: 0, primera: null });
+  ap.n += 1; if (!ap.primera) ap.primera = new Date().toLocaleString('es-AR', { hour12: false });
+  ls.set('APERTURAS', ap);
+  const viejo = ls.get('TOKEN', null);
+  log(`Abrí la página (apertura ${ap.n}). Permiso guardado: ${!viejo ? 'ninguno' : viejo.vence > Date.now() ? 'vigente' : 'vencido hace ' + Math.round((Date.now() - viejo.vence) / 60000) + ' min'}`);
+  procesarVuelta();
+  pintarEstado();
+  pintarLog();
+  setInterval(pintarEstado, 30000);
+
+  document.getElementById('bRedir').onclick = () => irConRedireccion('', 'A (página completa)');
+  document.getElementById('bVentana').onclick = irConVentana;
+  document.getElementById('bGis').onclick = () => conGis('', 'C (librería de Google)');
+  document.getElementById('bPlanilla').onclick = probarPlanilla;
+  document.getElementById('bRenovarRedir').onclick = () => irConRedireccion('none', 'E (renovar, página completa)');
+  document.getElementById('bRenovarGis').onclick = () => conGis('none', 'F (renovar, librería de Google)');
+  const iLink = document.getElementById('iLink');
+  iLink.value = ls.get('LINK', '');
+  iLink.oninput = () => ls.set('LINK', iLink.value.trim());
+  document.getElementById('bSinElegir').onclick = sinElegir;
+  document.getElementById('bSelector').onclick = elegir;
+  document.getElementById('bCerrarSelector').onclick = () => { log('⚠️ G: cerré el selector con el botón de abajo'); marcar('G', '⚠️'); cerrarSelector(); };
+  document.getElementById('bCuenta').onclick = () => { ls.set('CAMBIO', true); irConRedireccion('select_account', 'H (cambiar de cuenta)'); };
+  document.getElementById('bRevocar').onclick = revocar;
+  document.getElementById('bNota').onclick = () => {
+    const n = document.getElementById('tNota'); if (!n.value.trim()) return;
+    log('📝 ' + n.value.trim()); n.value = '';
+  };
+  document.getElementById('bCopiar').onclick = copiar;
+  document.getElementById('bBorrar').onclick = () => {
+    if (!confirm('¿Borrar el registro y el permiso de la prueba? La planilla de tu Drive no se toca.')) return;
+    ['LOG', 'TOKEN', 'STATE', 'APERTURAS', 'SHEET', 'RES', 'CUENTA', 'CAMBIO', 'LINK', 'ELEGIDAS', 'REVOCADO'].forEach(ls.del);
+    location.replace(REDIRECT);
+  };
+})();
+</script>
+</body>
+</html>
