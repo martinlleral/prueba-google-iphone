@@ -420,10 +420,20 @@
     const id = d.docs[0].id;
     log('G: elegiste una planilla' + (id === ls.get('SHEET', null) ? ' creada por esta misma prueba: no sirve para G, elegí la otra' : ''));
     if (id === ls.get('SHEET', null)) { marcar('G', '⚠️'); return; }
+    const e = ls.get('ELEGIDAS', []); if (!e.includes(clave(id))) { e.push(clave(id)); ls.set('ELEGIDAS', e); }
     try {
-      const ok = await probarAjena(id, 'G');
+      // El permiso sobre el archivo tarda unos segundos en valer: hasta entonces,
+      // Google contesta 404 (visto el 28/12/2026 en un Android). Se mide cuánto.
+      const desde = Date.now();
+      let ok, intentos = 0;
+      for (;;) {
+        try { intentos++; ok = await probarAjena(id, 'G'); break; } catch (err) {
+          if (err.http !== 404 || Date.now() - desde > 30000) throw err;
+          await new Promise(s => setTimeout(s, 500));
+        }
+      }
       if (ok === null) { marcar('G', '✋'); return; }
-      const e = ls.get('ELEGIDAS', []); if (!e.includes(clave(id))) { e.push(clave(id)); ls.set('ELEGIDAS', e); }
+      log(`⏱️ G: el permiso valió a los ${((Date.now() - desde) / 1000).toFixed(1)} s de elegirla (${intentos} intentos)`);
       marcar('G', ok ? '✅' : '❌');
     } catch (err) { log('❌ G: la elegiste, pero no pude usarla: ' + err.message, 'bad'); marcar('G', '❌'); }
   }
