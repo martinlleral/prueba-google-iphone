@@ -61,6 +61,8 @@
   .marca { float: right; }
   .aviso { border-left: 4px solid var(--accent); }
   #bCerrarSelector { position: fixed; left: 16px; right: 16px; bottom: calc(12px + env(safe-area-inset-bottom)); width: auto; z-index: 99999; text-align: center; }
+  /* En una pantalla ancha el selector tiene su propia ✕ a la vista, y este botón le taparía los suyos. */
+  @media (min-width: 700px) { #bCerrarSelector { display: none; } }
   [hidden] { display: none !important; }
   #log { font: 12px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 45vh; overflow: auto; }
   .ok { color: var(--ok); } .bad { color: var(--bad); }
@@ -98,6 +100,7 @@
   <button id="bSinElegir"><b>I.</b> Abrirla sin elegirla <span class="marca" data-paso="I"></span></button>
   <p>Hacé I primero: si nunca la elegiste, tiene que decir que no puede. Después elegila con G. En otro dispositivo, I dice si el permiso viajó.</p>
   <button id="bSelector"><b>G.</b> Elegirla con el selector de Google <span class="marca" data-paso="G"></span></button>
+  <button id="bSelectorLink"><b>L.</b> Elegirla con el selector, solo la del link <span class="marca" data-paso="L"></span></button>
 </div>
 
 <div class="card">
@@ -391,35 +394,43 @@
       else { log('❌ I: ' + e.message, 'bad'); marcar('I', '❌'); }
     }
   }
-  let selector = null;
+  let selector = null, pasoG = 'G';
   function cerrarSelector() {
     if (selector) { selector.setVisible(false); selector.dispose(); selector = null; }
     document.getElementById('bCerrarSelector').hidden = true;
   }
-  function elegir() {
+  // G: dos pestañas, porque la vista común no mostró una planilla recién compartida
+  // (28/12/2026). L: solo la del link.
+  function elegir(paso) {
+    pasoG = paso;
+    const id = idDelLink();
+    if (paso === 'L' && !id) { log('✋ L: pegá primero el link de la planilla de prueba', 'bad'); return; }
     const t = tokenVigente();
     if (!t) { log('✋ G: no hay permiso vigente. Primero A, B o C', 'bad'); return; }
     if (!window.gapi) { log('❌ G: el selector de Google no cargó (¿sin señal?)', 'bad'); marcar('G', '❌'); return; }
     gapi.load('picker', () => {
       cerrarSelector();
       const P = google.picker;
-      const vista = new P.DocsView(P.ViewId.SPREADSHEETS).setMode(P.DocsViewMode.LIST);
-      log('→ G: abro el selector…');
-      selector = new P.PickerBuilder().addView(vista).setAppId(APP_ID).setDeveloperKey(API_KEY)
+      const vista = () => new P.DocsView(P.ViewId.SPREADSHEETS).setMode(P.DocsViewMode.LIST);
+      const vistas = paso === 'L' ? [vista().setFileIds(id)] : [vista(), vista().setOwnedByMe(false)];
+      log(`→ ${paso}: abro el selector…`);
+      const b = new P.PickerBuilder(); vistas.forEach(v => b.addView(v));
+      selector = b.setAppId(APP_ID).setDeveloperKey(API_KEY)
         .setOAuthToken(t.token).setLocale('es-419').setCallback(alElegir).build();
       selector.setVisible(true);
       document.getElementById('bCerrarSelector').hidden = false;
     });
   }
   async function alElegir(d) {
-    if (d.action === 'loaded') { log('G: el selector cargó'); return; }
-    if (d.action === 'error') { log('❌ G: el selector dio error', 'bad'); marcar('G', '❌'); cerrarSelector(); return; }
-    if (d.action === 'cancel') { log('⚠️ G: se cerró sin elegir. Si no viste la planilla o te pidió entrar otra vez, anotalo abajo.'); marcar('G', '⚠️'); cerrarSelector(); return; }
+    const paso = pasoG;
+    if (d.action === 'loaded') { log(`${paso}: el selector cargó`); return; }
+    if (d.action === 'error') { log(`❌ ${paso}: el selector dio error`, 'bad'); marcar(paso, '❌'); cerrarSelector(); return; }
+    if (d.action === 'cancel') { log(`⚠️ ${paso}: se cerró sin elegir. Si no viste la planilla o te pidió entrar otra vez, anotalo abajo.`); marcar(paso, '⚠️'); cerrarSelector(); return; }
     if (d.action !== 'picked') return;
     cerrarSelector();
     const id = d.docs[0].id;
-    log('G: elegiste una planilla' + (id === ls.get('SHEET', null) ? ' creada por esta misma prueba: no sirve para G, elegí la otra' : ''));
-    if (id === ls.get('SHEET', null)) { marcar('G', '⚠️'); return; }
+    log(`${paso}: elegiste una planilla` + (id === ls.get('SHEET', null) ? ' creada por esta misma prueba: no sirve para esto, elegí la otra' : ''));
+    if (id === ls.get('SHEET', null)) { marcar(paso, '⚠️'); return; }
     const e = ls.get('ELEGIDAS', []); if (!e.includes(clave(id))) { e.push(clave(id)); ls.set('ELEGIDAS', e); }
     try {
       // El permiso sobre el archivo tarda unos segundos en valer: hasta entonces,
@@ -427,15 +438,15 @@
       const desde = Date.now();
       let ok, intentos = 0;
       for (;;) {
-        try { intentos++; ok = await probarAjena(id, 'G'); break; } catch (err) {
+        try { intentos++; ok = await probarAjena(id, paso); break; } catch (err) {
           if (err.http !== 404 || Date.now() - desde > 30000) throw err;
           await new Promise(s => setTimeout(s, 500));
         }
       }
-      if (ok === null) { marcar('G', '✋'); return; }
-      log(`⏱️ G: el permiso valió a los ${((Date.now() - desde) / 1000).toFixed(1)} s de elegirla (${intentos} intentos)`);
-      marcar('G', ok ? '✅' : '❌');
-    } catch (err) { log('❌ G: la elegiste, pero no pude usarla: ' + err.message, 'bad'); marcar('G', '❌'); }
+      if (ok === null) { marcar(paso, '✋'); return; }
+      log(`⏱️ ${paso}: el permiso valió a los ${((Date.now() - desde) / 1000).toFixed(1)} s de elegirla (${intentos} intentos)`);
+      marcar(paso, ok ? '✅' : '❌');
+    } catch (err) { log(`❌ ${paso}: la elegiste, pero no pude usarla: ` + err.message, 'bad'); marcar(paso, '❌'); }
   }
 
   // ── X: el control. Sin acceso, E y F tienen que fallar ─────────
@@ -491,8 +502,9 @@
   iLink.value = ls.get('LINK', '');
   iLink.oninput = () => ls.set('LINK', iLink.value.trim());
   document.getElementById('bSinElegir').onclick = sinElegir;
-  document.getElementById('bSelector').onclick = elegir;
-  document.getElementById('bCerrarSelector').onclick = () => { log('⚠️ G: cerré el selector con el botón de abajo'); marcar('G', '⚠️'); cerrarSelector(); };
+  document.getElementById('bSelector').onclick = () => elegir('G');
+  document.getElementById('bSelectorLink').onclick = () => elegir('L');
+  document.getElementById('bCerrarSelector').onclick = () => { log(`⚠️ ${pasoG}: cerré el selector con el botón de abajo`); marcar(pasoG, '⚠️'); cerrarSelector(); };
   document.getElementById('bCuenta').onclick = () => { ls.set('CAMBIO', true); irConRedireccion('select_account', 'H (cambiar de cuenta)'); };
   document.getElementById('bRevocar').onclick = revocar;
   document.getElementById('bNota').onclick = () => {
